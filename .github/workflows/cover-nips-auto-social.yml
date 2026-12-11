@@ -148,7 +148,7 @@ jobs:
           report=[]
           for i,p in enumerate(posts):
               for svc in ("instagram",):
-                  inp={"text":p[svc],"channelId":channels[svc]["id"],"schedulingType":"automatic","mode":"addToQueue","assets":assets_by_product[i],"metadata":{"instagram":{"type":"post"}}}
+                  inp={"text":p[svc],"channelId":channels[svc]["id"],"schedulingType":"automatic","mode":"addToQueue","assets":assets_by_product[i],"metadata":{"instagram":{"shouldShareToFeed":true}}}
                   result=gql(mutation,{"input":inp}).get("createPost") or {}; item=result.get("post") or {}
                   if result.get("__typename")!="PostActionSuccess" or not item.get("id"): fail("Buffer rejected "+svc+" for "+p["product_title"]+": "+str(result.get("message","no details")))
                   report.append((svc,p["product_title"],item.get("id"),item.get("dueAt")))
