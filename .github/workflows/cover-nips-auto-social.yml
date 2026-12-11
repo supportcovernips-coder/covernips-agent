@@ -38,26 +38,26 @@ jobs:
               desc = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", p.get("body_html") or ""))).strip()[:700]
               products.append({"id":str(p["id"]), "title":p["title"], "description":desc or p["title"], "url":STORE+"/products/"+p["handle"], "images":imgs[:5]})
           products.sort(key=lambda x:x["id"])
-          if len(products)<4:
-              print("::error::Fewer than four Shopify products with images were found."); sys.exit(1)
-          start=(datetime.date.today().toordinal()*4)%len(products)
-          chosen=[products[(start+i)%len(products)] for i in range(4)]
+          if len(products)<8:
+              print("::error::Fewer than eight Shopify products with images were found."); sys.exit(1)
+          start=(datetime.date.today().toordinal()*8)%len(products)
+          chosen=[products[(start+i)%len(products)] for i in range(8)]
           prompt=f"""
-          Create exactly four truthful, conversion-focused social posts for Cover Nips from these product facts:
+          Create exactly eight truthful, conversion-focused social posts for Cover Nips from these product facts:
           {json.dumps(chosen, ensure_ascii=False)}
           Return JSON only: {{"posts":[{{"headline":"...","instagram":"...","facebook":"...","tiktok":"..."}}]}}
           Every caption must say "Use code Shop15 for 15% off". Facebook and TikTok captions must include that product's exact URL.
           Instagram must say shop through the link in bio. Instagram: 3-5 relevant hashtags. Facebook: max 3 hashtags. TikTok: 2-5 hashtags.
-          No invented features, reviews, scarcity, medical claims or guarantees. Avoid the word nude. Exactly four posts in product order.
+          No invented features, reviews, scarcity, medical claims or guarantees. Avoid the word nude. Exactly eight posts in product order.
           """
-          payload=json.dumps({"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"temperature":0.65,"maxOutputTokens":3000,"responseMimeType":"application/json"}}).encode()
+          payload=json.dumps({"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"temperature":0.65,"maxOutputTokens":5000,"responseMimeType":"application/json"}}).encode()
           req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",data=payload,headers={"Content-Type":"application/json","x-goog-api-key":os.environ["GEMINI_API_KEY"]},method="POST")
           try:
               with urllib.request.urlopen(req,timeout=60) as r: answer=json.loads(r.read().decode())
               raw=answer["candidates"][0]["content"]["parts"][0]["text"].strip()
               raw=re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$","",raw,flags=re.I).strip()
               posts=json.loads(raw)["posts"]
-              if len(posts)!=4: raise ValueError("Expected four posts")
+              if len(posts)!=8: raise ValueError("Expected eight posts")
           except Exception as e:
               print("::error::Gemini generation failed: "+type(e).__name__); sys.exit(1)
           for post, product in zip(posts, chosen):
@@ -76,7 +76,7 @@ jobs:
                   for j,u in enumerate(p["images"],1): f.write("![Image "+str(j)+"]("+u+")\n\n")
                   for k in ("instagram","facebook","tiktok"): f.write("### "+k.title()+"\n\n"+p[k]+"\n\n")
                   f.write("---\n\n")
-          print("Prepared four product posts using up to five real Shopify gallery images per product.")
+          print("Prepared eight product posts using up to five real Shopify gallery images per product.")
       - name: Upload draft preview
         if: always() && hashFiles('cover-nips-auto-drafts.md') != ''
         uses: actions/upload-artifact@v4
@@ -148,7 +148,7 @@ jobs:
                   report.append((svc,p["product_title"],item.get("id"),item.get("dueAt")))
                   print("Queued "+svc+" post for "+p["product_title"]+".")
           with open("cover-nips-buffer-report.md","w",encoding="utf-8") as f:
-              f.write("# Buffer queue report\n\nQueued "+str(len(report))+" posts for four products. Buffer's queue controls publish times.\n\n")
+              f.write("# Buffer queue report\n\nQueued "+str(len(report))+" posts for eight products. Buffer's queue controls publish times.\n\n")
               for s,t,pid,due in report: f.write("- "+s.title()+" — "+t+" — post "+str(pid)+" — due "+str(due)+"\n")
           print("Queued "+str(len(report))+" posts in Buffer.")
           PY
