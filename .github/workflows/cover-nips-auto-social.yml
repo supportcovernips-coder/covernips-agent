@@ -141,7 +141,11 @@ jobs:
                   req=urllib.request.Request(UPLOAD,data=body,headers={"Authorization":"Bearer "+KEY,"Content-Type":"application/json","Prefer":"wait=30"},method="POST")
                   try:
                       with urllib.request.urlopen(req,timeout=65) as r: a=json.loads(r.read().decode())
-                  except Exception as e: fail("Image upload failed for product "+str(pi)+": "+type(e).__name__)
+                  except urllib.error.HTTPError as e:
+                  try: detail=e.read().decode("utf-8","replace")[:1200]
+                  except Exception: detail="(response body unavailable)"
+                  fail("Image upload HTTP "+str(e.code)+" for product "+str(pi)+": "+detail.replace("\\n"," "))
+              except Exception as e: fail("Image upload failed for product "+str(pi)+": "+type(e).__name__+": "+str(e)[:400])
                   if not a.get("id") or str(a.get("status","ready")).lower()!="ready": fail("Buffer image upload is not ready for product "+str(pi))
                   assets.append({"image":{"id":a["id"]}})
               if not assets: fail("No images uploaded for product "+str(pi))
