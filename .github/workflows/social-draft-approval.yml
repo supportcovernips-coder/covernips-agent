@@ -186,9 +186,12 @@ jobs:
                   print("::error::Pinterest description has more than three hashtags.")
                   sys.exit(1)
 
+          with open("cover-nips-daily-posts.json", "w", encoding="utf-8") as jf:
+              json.dump(posts, jf, ensure_ascii=False, indent=2)
+
           with open("cover-nips-daily-drafts.md", "w", encoding="utf-8") as f:
               f.write("# Cover Nips — Daily Product Social Drafts\n\n")
-              f.write("**STATUS: DRAFT FOR OWNER REVIEW — NOTHING HAS BEEN SCHEDULED OR PUBLISHED**\n\n")
+              f.write("**AUDIT COPY — scheduled runs also send validated posts to Buffer; manual runs remain draft-only.**\n\n")
               f.write("Four distinct products selected from the public Shopify catalog. Review copy and image before use.\n\n")
               for i, post in enumerate(posts, 1):
                   f.write(f"## Post {i}: {post['product_title']}\n\n")
@@ -205,14 +208,30 @@ jobs:
           print("No Buffer API call was made; nothing was scheduled or published.")
           PY
 
-      - name: Show drafts and product pictures in the workflow summary
+      - name: Show drafts and publishing report in the workflow summary
+        if: always()
         run: |
           {
             echo "## Cover Nips daily product drafts"
             echo
-            echo "**DRAFT ONLY — NOT SCHEDULED OR PUBLISHED**"
+            echo "**Manual runs are draft-only. The daily scheduled run sends validated posts to Buffer automatically.**"
             echo
-            cat cover-nips-daily-drafts.md
+            if [ -f cover-nips-daily-drafts.md ]; then
+              cat cover-nips-daily-drafts.md
+            fi
+            if [ -f cover-nips-buffer-publishing-report.md ]; then
+              echo
+              cat cover-nips-buffer-publishing-report.md
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report automatic publishing failure
+        if: failure()
+        run: |
+          {
+            echo "## Automatic publishing failed"
+            echo
+            echo "GitHub Actions reports a failed step. Check the failed step logs before rerunning: some earlier Buffer posts may already be queued if the failure happened during post creation."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload drafts for owner review
@@ -223,14 +242,254 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  approval-gate:
-    name: Owner approval gate (no posting actions)
-    needs: generate-drafts
-    runs-on: ubuntu-latest
-    environment: social-post-approval
-    steps:
-      - name: Confirm review gate passed
+      - name: Publish four products to Facebook, Instagram, and Pinterest through Buffer
+        if: github.event_name == 'schedule'
+        env:
+          BUFFER_API_KEY: \${{ secrets.BUFFER_API_KEY }}
         run: |
-          echo "Approval gate passed."
-          echo "This workflow does not create Buffer posts, schedule posts, or publish content."
-          echo "Only a separately implemented and explicitly approved workflow may send content to Buffer."
+          set +x
+          if [ -z "$BUFFER_API_KEY" ]; then
+            echo "::error::BUFFER_API_KEY secret is missing. No posts were sent."
+            exit 1
+          fi
+          python - <<'PY'
+          import json, os, sys, time, urllib.request, urllib.error, urllib.parse, re
+
+          API_KEY = os.environ["BUFFER_API_KEY"]
+          API_URL = "https://api.buffer.com"
+          UPLOAD_URL = "https://uploads.buffer.com/uploads/url"
+
+          def fail(message):
+              print("::error::" + message)
+              sys.exit(1)
+
+          def graphql(query, variables=None):
+              payload = json.dumps({"query": query, "variables": variables or {}}).encode("utf-8")
+              req = urllib.request.Request(
+                  API_URL, data=payload,
+                  headers={"Content-Type": "application/json", "Authorization": "Bearer " + API_KEY},
+                  method="POST"
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=45) as response:
+                      data = json.loads(response.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  body = exc.read().decode("utf-8", "replace")[:400]
+                  fail(f"Buffer API returned HTTP {exc.code}. Check API key, scopes, and account access. Details: {body}")
+              except Exception as exc:
+                  fail(f"Buffer API request failed ({type(exc).__name__}).")
+              if data.get("errors"):
+                  fail("Buffer GraphQL error: " + str(data["errors"][0].get("message", "No details returned")))
+              return data.get("data", {})
+
+          try:
+              with open("cover-nips-daily-posts.json", encoding="utf-8") as f:
+                  posts = json.load(f)
+          except Exception as exc:
+              fail(f"Could not load generated post JSON ({type(exc).__name__}).")
+
+          if len(posts) != 4:
+              fail(f"Expected four product posts; found {len(posts)}. No posts were sent.")
+
+          # Re-check each platform caption and exact catalog URL before any Buffer writes.
+          for post in posts:
+              url = post.get("product_url", "")
+              if not url.startswith("https://www.covernips.com/products/"):
+                  fail("A product landing page is missing or outside covernips.com.")
+              for field in ("instagram", "facebook", "pinterest_description"):
+                  caption = post.get(field, "")
+                  if "Shop15" not in caption or "15%" not in caption:
+                      fail(f"{post.get('product_title','A product')} has a missing Shop15/15% offer in {field}.")
+              if url not in post.get("facebook", ""):
+                  fail("Facebook caption is missing its exact product URL.")
+              if url not in post.get("pinterest_description", ""):
+                  fail("Pinterest description is missing its exact product URL.")
+              if len(re.findall(r"#[A-Za-z0-9_]+", post["instagram"])) > 5:
+                  fail("Instagram caption has more than five hashtags.")
+              if len(re.findall(r"#[A-Za-z0-9_]+", post["facebook"])) > 3:
+                  fail("Facebook caption has more than three hashtags.")
+              if len(re.findall(r"#[A-Za-z0-9_]+", post["pinterest_description"])) > 3:
+                  fail("Pinterest description has more than three hashtags.")
+
+          orgs_data = graphql("query { account { organizations { id } } }")
+          orgs = orgs_data.get("account", {}).get("organizations", [])
+          if not orgs:
+              fail("Buffer returned no organizations. No posts were sent.")
+
+          channel_query = """
+          query GetChannels($organizationId: String!) {
+            channels(input: { organizationId: $organizationId }) {
+              id name service type isDisconnected isLocked isQueuePaused
+              metadata {
+                ... on PinterestMetadata { boards { serviceId name } }
+              }
+            }
+          }
+          """
+          candidates = []
+          for org in orgs:
+              oid = org.get("id")
+              if not oid:
+                  continue
+              data = graphql(channel_query, {"organizationId": oid})
+              channels = data.get("channels", [])
+              by_service = {}
+              for channel in channels:
+                  service = str(channel.get("service", "")).lower()
+                  if service in ("facebook", "instagram", "pinterest"):
+                      by_service.setdefault(service, []).append(channel)
+              if all(len(by_service.get(s, [])) == 1 for s in ("facebook", "instagram", "pinterest")):
+                  candidates.append((oid, by_service))
+
+          if len(candidates) != 1:
+              fail("Could not identify exactly one Buffer organization with one Facebook, one Instagram, and one Pinterest channel. No posts were sent.")
+          organization_id, by_service = candidates[0]
+          target_channels = {s: by_service[s][0] for s in ("facebook", "instagram", "pinterest")}
+
+          for service, channel in target_channels.items():
+              if channel.get("isDisconnected") or channel.get("isLocked"):
+                  fail(f"The Buffer {service} channel is disconnected or locked. No posts were sent.")
+              if channel.get("isQueuePaused"):
+                  fail(f"The Buffer {service} queue is paused. Unpause it before automatic publishing; no posts were sent.")
+              channel_type = str(channel.get("type", "")).lower()
+              if service == "instagram" and channel_type == "profile":
+                  fail("Buffer reports the Instagram channel as a personal profile, which only supports notification publishing. Connect an eligible professional account before automatic publishing; no posts were sent.")
+              if service == "facebook" and channel_type == "group":
+                  fail("Buffer reports the Facebook channel as a group, which only supports notification publishing. Connect an eligible Facebook Page for automatic publishing; no posts were sent.")
+
+          pinterest_metadata = target_channels["pinterest"].get("metadata") or {}
+          boards = pinterest_metadata.get("boards") or []
+          if not boards:
+              fail("No Pinterest boards were returned for the connected channel. Refresh the Pinterest connection/boards in Buffer; no posts were sent.")
+          matching_boards = [b for b in boards if "cover nips" in str(b.get("name", "")).lower()]
+          if len(matching_boards) == 1:
+              pinterest_board = matching_boards[0]
+          elif len(boards) == 1:
+              pinterest_board = boards[0]
+          else:
+              fail("Multiple Pinterest boards exist and none is uniquely named for Cover Nips. Rename the intended board to include 'Cover Nips' or leave only the intended board connected; no posts were sent.")
+          board_service_id = pinterest_board.get("serviceId")
+          if not board_service_id:
+              fail("The selected Pinterest board has no service ID. No posts were sent.")
+
+          # Upload all four images first. If an image or permission fails, no posts are created.
+          asset_ids = []
+          for index, post in enumerate(posts, 1):
+              image_url = post.get("image_url", "")
+              if not image_url.startswith("https://"):
+                  fail(f"Product {index} has no valid HTTPS image URL. No posts were sent.")
+              path = urllib.parse.urlparse(image_url).path
+              extension = os.path.splitext(path)[1].lower()
+              if extension not in (".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".avif", ".jfif", ".hif"):
+                  extension = ".jpg"
+              request_body = json.dumps({
+                  "url": image_url,
+                  "metadata": {
+                      "name": f"cover-nips-product-{index}{extension}",
+                      "organizationId": organization_id
+                  }
+              }).encode("utf-8")
+              req = urllib.request.Request(
+                  UPLOAD_URL, data=request_body,
+                  headers={
+                      "Authorization": "Bearer " + API_KEY,
+                      "Content-Type": "application/json",
+                      "Prefer": "wait=30"
+                  }, method="POST"
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=65) as response:
+                      asset = json.loads(response.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  body = exc.read().decode("utf-8", "replace")[:300]
+                  if exc.code == 403:
+                      fail("Buffer image upload was forbidden (HTTP 403). The BUFFER_API_KEY likely needs assets:write and assets:read scopes. No posts were sent.")
+                  fail(f"Buffer could not upload product image {index} (HTTP {exc.code}). No posts were sent. Details: {body}")
+              except Exception as exc:
+                  fail(f"Buffer image upload failed for product {index} ({type(exc).__name__}). No posts were sent.")
+              asset_id = asset.get("id")
+              if not asset_id:
+                  fail(f"Buffer did not return an asset ID for product image {index}. No posts were sent.")
+              status = str(asset.get("status", "ready")).lower()
+              if status == "processing":
+                  ready = False
+                  for attempt in range(8):
+                      time.sleep(min(5 * (2 ** attempt), 20))
+                      query = f'''query {{
+                        assets(input: {{ organizationId: "{organization_id}", ids: ["{asset_id}"] }}) {{
+                          edges {{ node {{ id status type }} }}
+                        }}
+                      }}'''
+                      assets_data = graphql(query).get("assets", {}).get("edges", [])
+                      node = next((e.get("node", {}) for e in assets_data if e.get("node", {}).get("id") == asset_id), None)
+                      if node and str(node.get("status", "")).lower() == "ready" and str(node.get("type", "")).lower() == "image":
+                          ready = True
+                          break
+                      if node and str(node.get("status", "")).lower() == "failed":
+                          break
+                  if not ready:
+                      fail(f"Buffer image {index} did not become ready. No posts were sent.")
+              elif status != "ready":
+                  fail(f"Buffer image {index} has status '{status}', not ready. No posts were sent.")
+              asset_ids.append(asset_id)
+
+          mutation = """
+          mutation CreatePost($input: CreatePostInput!) {
+            createPost(input: $input) {
+              __typename
+              ... on PostActionSuccess { post { id dueAt status channelId } }
+              ... on MutationError { message }
+            }
+          }
+          """
+
+          created = []
+          # Use Buffer's configured queue slots for each channel; four product posts per channel.
+          for index, post in enumerate(posts):
+              for service in ("facebook", "instagram", "pinterest"):
+                  channel = target_channels[service]
+                  text = post[service] if service != "pinterest" else post["pinterest_description"]
+                  input_data = {
+                      "text": text,
+                      "channelId": channel["id"],
+                      "schedulingType": "automatic",
+                      "mode": "addToQueue",
+                      "assets": [{"image": {"id": asset_ids[index]}}],
+                  }
+                  if service == "pinterest":
+                      input_data["metadata"] = {
+                          "pinterest": {
+                              "boardServiceId": board_service_id,
+                              "title": post["pinterest_title"],
+                              "url": post["product_url"]
+                          }
+                      }
+                  data = graphql(mutation, {"input": input_data})
+                  result = data.get("createPost") or {}
+                  if result.get("__typename") != "PostActionSuccess" or not result.get("post", {}).get("id"):
+                      fail(f"Buffer did not accept the {service} post for product {post.get('product_title','unknown')}. Some earlier posts may already be queued; inspect Buffer before retrying. Details: {result.get('message', result.get('__typename', 'Unknown error'))}")
+                  queued = result["post"]
+                  created.append({
+                      "service": service,
+                      "product": post.get("product_title", f"Product {index + 1}"),
+                      "id": queued["id"],
+                      "dueAt": queued.get("dueAt")
+                  })
+                  print(f"Queued {service} post for {post.get('product_title', f'Product {index + 1}')}; post ID {queued['id']}.")
+
+          with open("cover-nips-buffer-publishing-report.md", "w", encoding="utf-8") as f:
+              f.write("# Cover Nips Buffer publishing report\n\n")
+              f.write(f"Queued {len(created)} platform posts for {len(posts)} products. Buffer will publish automatically at each channel's configured queue times.\n\n")
+              for item in created:
+                  f.write(f"- **{item['service'].title()}** — {item['product']} — post ID {item['id']} — due {item['dueAt']}\n")
+          print(f"Successfully queued {len(created)} posts in Buffer. Buffer's channel schedules control the actual publish times.")
+          PY
+
+      - name: Upload Buffer publishing report
+        if: always() && github.event_name == 'schedule'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cover-nips-buffer-publishing-report
+          path: cover-nips-buffer-publishing-report.md
+          if-no-files-found: ignore
+          retention-days: 30
