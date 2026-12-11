@@ -2,12 +2,6 @@ name: Cover Nips Auto Social Publishing
 
 on:
   workflow_dispatch:
-    inputs:
-      queue_to_buffer:
-        description: 'Queue the generated posts in Buffer (leave unchecked for drafts only)'
-        required: false
-        type: boolean
-        default: false
   schedule:
     - cron: "0 3 * * *"
     # One-time Bangladesh target: 2026-12-12 02:05 (UTC 2026-12-11 20:05).
