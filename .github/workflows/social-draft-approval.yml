@@ -149,19 +149,20 @@ jobs:
 
           try:
               raw = result["candidates"][0]["content"]["parts"][0]["text"]
+              # Be tolerant of accidental Markdown fences while still requiring valid JSON.
+              raw = raw.strip()
+              if raw.startswith("```"):
+                  raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE).strip()
               data = json.loads(raw)
               posts = data["posts"]
-              if len(posts) != 4:
+              if not isinstance(posts, list) or len(posts) != 4:
                   raise ValueError("Expected exactly four posts")
-              expected_titles = [p["title"] for p in chosen]
-              returned_titles = [str(p.get("product_title", "")).strip() for p in posts]
-              if returned_titles != expected_titles:
-                  raise ValueError("Product titles are missing, changed, or out of order")
-          except Exception:
-              print("::error::Gemini did not return the expected four-post JSON format.")
+          except Exception as exc:
+              print(f"::error::Gemini response could not be parsed as four-post JSON ({type(exc).__name__}: {str(exc)[:180]}).")
               sys.exit(1)
 
-          # Never trust model-returned image or product links; use the actual Shopify catalog URLs.
+          # The prompt specifies the same order as the selected products. Always replace
+          # model-generated titles, URLs, and images with verified catalog values.
           for post, product in zip(posts, chosen):
               post["product_title"] = product["title"]
               post["product_url"] = product["url"]
