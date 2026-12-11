@@ -1,13 +1,11 @@
-
 name: Check API configuration
 
 on:
   workflow_dispatch:
 
 jobs:
-  check-secrets:
+  check-apis:
     runs-on: ubuntu-latest
-
     steps:
       - name: Check API secrets are configured
         env:
@@ -15,13 +13,65 @@ jobs:
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
         run: |
           if [ -z "$GEMINI_API_KEY" ]; then
-            echo "Gemini API key is missing"
+            echo "::error::Gemini API key is missing"
             exit 1
           fi
-
           if [ -z "$BUFFER_API_KEY" ]; then
-            echo "Buffer API key is missing"
+            echo "::error::Buffer API key is missing"
             exit 1
           fi
+          echo "Both API secrets are present."
 
-          echo "Both API secrets are configured."
+      - name: Test Gemini API
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set +x
+          http_code=$(curl --silent --show-error --output /tmp/gemini-response.json --write-out "%{http_code}" \
+            --request POST "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent" \
+            --header "Content-Type: application/json" \
+            --header "x-goog-api-key: $GEMINI_API_KEY" \
+            --data '{"contents":[{"parts":[{"text":"Reply with the single word OK."}]}]}')
+          if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
+            echo "::error::Gemini API request failed with HTTP $http_code. Check the key, API access, quota, and model availability."
+            python -c 'import json; d=json.load(open("/tmp/gemini-response.json")); print("API error:", d.get("error", {}).get("message", "No error details returned"))' || true
+            exit 1
+          fi
+          python - <<'PY'
+          import json, sys
+          data = json.load(open("/tmp/gemini-response.json"))
+          if data.get("candidates") and data["candidates"][0].get("content", {}).get("parts"):
+              print("Gemini API connection and text generation: SUCCESS")
+          else:
+              print("::error::Gemini returned HTTP success but no generated text.")
+              print("Check model access or response safety settings.")
+              sys.exit(1)
+          PY
+
+      - name: Test Buffer API (read-only account query)
+        env:
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+        run: |
+          set +x
+          http_code=$(curl --silent --show-error --output /tmp/buffer-response.json --write-out "%{http_code}" \
+            --request POST "https://api.buffer.com" \
+            --header "Content-Type: application/json" \
+            --header "Authorization: Bearer $BUFFER_API_KEY" \
+            --data '{"query":"query { account { id } }"}')
+          if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
+            echo "::error::Buffer API request failed with HTTP $http_code. Check the API key and Buffer API access."
+            exit 1
+          fi
+          python - <<'PY'
+          import json, sys
+          data = json.load(open("/tmp/buffer-response.json"))
+          if data.get("errors"):
+              print("::error::Buffer returned a GraphQL error. Check the API key and account permissions.")
+              print("GraphQL error:", data["errors"][0].get("message", "No error details returned"))
+              sys.exit(1)
+          if data.get("data", {}).get("account", {}).get("id"):
+              print("Buffer API authentication and account query: SUCCESS")
+          else:
+              print("::error::Buffer returned HTTP success but the account query did not return an account ID.")
+              sys.exit(1)
+          PY
