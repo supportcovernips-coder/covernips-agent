@@ -245,7 +245,7 @@ jobs:
       - name: Publish four products to Facebook, Instagram, and Pinterest through Buffer
         if: github.event_name == 'schedule'
         env:
-          BUFFER_API_KEY: \${{ secrets.BUFFER_API_KEY }}
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
         run: |
           set +x
           if [ -z "$BUFFER_API_KEY" ]; then
@@ -317,7 +317,7 @@ jobs:
               fail("Buffer returned no organizations. No posts were sent.")
 
           channel_query = """
-          query GetChannels($organizationId: String!) {
+          query GetChannels($organizationId: OrganizationId!) {
             channels(input: { organizationId: $organizationId }) {
               id name service type isDisconnected isLocked isQueuePaused
               metadata {
