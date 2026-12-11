@@ -95,7 +95,7 @@ jobs:
           retention-days: 14
 
       - name: Queue posts in Buffer (scheduled runs only)
-        if: (github.event_name == 'workflow_dispatch' && inputs.queue_to_buffer) || (github.event_name == 'schedule' && (github.event.schedule == '0 3 * * *' || (github.event.schedule == '5 20 11 12 *' && startsWith(github.run_started_at, '2026-12-11'))))
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && (github.event.schedule == '0 3 * * *' || (github.event.schedule == '5 20 11 12 *' && startsWith(github.run_started_at, '2026-12-11'))))
         env:
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
         run: |
@@ -162,7 +162,7 @@ jobs:
           print("Queued "+str(len(report))+" posts in Buffer.")
           PY
       - name: Upload Buffer report
-        if: always() && ((github.event_name == 'schedule') || (github.event_name == 'workflow_dispatch' && inputs.queue_to_buffer)) && hashFiles('cover-nips-buffer-report.md') != ''
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && hashFiles('cover-nips-buffer-report.md') != ''
         uses: actions/upload-artifact@v4
         with:
           name: cover-nips-buffer-report
