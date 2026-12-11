@@ -35,7 +35,7 @@ jobs:
                   u = im.get("src") or im.get("url")
                   if u and u.startswith("https://") and u not in imgs: imgs.append(u)
               if not p.get("id") or not p.get("handle") or not p.get("title") or not imgs: continue
-              desc = html.unescape(re.sub(r"\\s+", " ", re.sub(r"<[^>]+>", " ", p.get("body_html") or ""))).strip()[:700]
+              desc = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", p.get("body_html") or ""))).strip()[:700]
               products.append({"id":str(p["id"]), "title":p["title"], "description":desc or p["title"], "url":STORE+"/products/"+p["handle"], "images":imgs[:5]})
           products.sort(key=lambda x:x["id"])
           if len(products)<4:
@@ -55,7 +55,7 @@ jobs:
           try:
               with urllib.request.urlopen(req,timeout=60) as r: answer=json.loads(r.read().decode())
               raw=answer["candidates"][0]["content"]["parts"][0]["text"].strip()
-              raw=re.sub(r"^\x60{3}(?:json)?\\s*|\\s*\x60{3}$","",raw,flags=re.I).strip()
+              raw=re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$","",raw,flags=re.I).strip()
               posts=json.loads(raw)["posts"]
               if len(posts)!=4: raise ValueError("Expected four posts")
           except Exception as e:
@@ -69,13 +69,13 @@ jobs:
               if product["url"] not in post["facebook"] or product["url"] not in post["tiktok"]: print("::error::Product URL missing"); sys.exit(1)
           with open("cover-nips-auto-posts.json","w",encoding="utf-8") as f: json.dump(posts,f,ensure_ascii=False,indent=2)
           with open("cover-nips-auto-drafts.md","w",encoding="utf-8") as f:
-              f.write("# Cover Nips automatic social drafts\\n\\nManual runs only create drafts; scheduled runs queue posts in Buffer.\\n\\n")
+              f.write("# Cover Nips automatic social drafts\n\nManual runs only create drafts; scheduled runs queue posts in Buffer.\n\n")
               for i,p in enumerate(posts,1):
-                  f.write("## "+str(i)+". "+p["product_title"]+"\\n\\n")
-                  f.write("Product: "+p["product_url"]+"\\n\\n")
-                  for j,u in enumerate(p["images"],1): f.write("![Image "+str(j)+"]("+u+")\\n\\n")
-                  for k in ("instagram","facebook","tiktok"): f.write("### "+k.title()+"\\n\\n"+p[k]+"\\n\\n")
-                  f.write("---\\n\\n")
+                  f.write("## "+str(i)+". "+p["product_title"]+"\n\n")
+                  f.write("Product: "+p["product_url"]+"\n\n")
+                  for j,u in enumerate(p["images"],1): f.write("![Image "+str(j)+"]("+u+")\n\n")
+                  for k in ("instagram","facebook","tiktok"): f.write("### "+k.title()+"\n\n"+p[k]+"\n\n")
+                  f.write("---\n\n")
           print("Prepared four product posts using up to five real Shopify gallery images per product.")
       - name: Upload draft preview
         if: always() && hashFiles('cover-nips-auto-drafts.md') != ''
@@ -148,8 +148,8 @@ jobs:
                   report.append((svc,p["product_title"],item.get("id"),item.get("dueAt")))
                   print("Queued "+svc+" post for "+p["product_title"]+".")
           with open("cover-nips-buffer-report.md","w",encoding="utf-8") as f:
-              f.write("# Buffer queue report\\n\\nQueued "+str(len(report))+" posts for four products. Buffer's queue controls publish times.\\n\\n")
-              for s,t,pid,due in report: f.write("- "+s.title()+" — "+t+" — post "+str(pid)+" — due "+str(due)+"\\n")
+              f.write("# Buffer queue report\n\nQueued "+str(len(report))+" posts for four products. Buffer's queue controls publish times.\n\n")
+              for s,t,pid,due in report: f.write("- "+s.title()+" — "+t+" — post "+str(pid)+" — due "+str(due)+"\n")
           print("Queued "+str(len(report))+" posts in Buffer.")
           PY
       - name: Upload Buffer report
