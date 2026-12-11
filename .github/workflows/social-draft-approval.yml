@@ -1,36 +1,18 @@
-name: Cover Nips Social Draft and Approval
+name: Cover Nips Daily Product Social Drafts
 
 on:
   workflow_dispatch:
-    inputs:
-      campaign_topic:
-        description: "What should the posts focus on?"
-        required: true
-        type: string
-        default: "Everyday comfort and confidence"
-      offer_or_cta:
-        description: "Optional offer or call to action (leave blank if none)"
-        required: false
-        type: string
-        default: "Shop Cover Nips at https://www.covernips.com/"
-      tone:
-        description: "Writing tone"
-        required: true
-        type: choice
-        options:
-          - Friendly and confident
-          - Minimal and elegant
-          - Playful and upbeat
-        default: Friendly and confident
+  schedule:
+    # Runs daily at 09:00 Bangladesh time (03:00 UTC).
+    - cron: "0 3 * * *"
 
 permissions:
   contents: read
 
 jobs:
-  generate-draft:
+  generate-drafts:
+    name: Generate two product-based post drafts
     runs-on: ubuntu-latest
-    outputs:
-      draft_file: social-draft.md
     steps:
       - name: Check Gemini secret
         env:
@@ -42,41 +24,91 @@ jobs:
           fi
           echo "Gemini secret is configured."
 
-      - name: Generate platform-specific drafts with Gemini
+      - name: Fetch store products and generate two product drafts
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          CAMPAIGN_TOPIC: ${{ inputs.campaign_topic }}
-          OFFER_OR_CTA: ${{ inputs.offer_or_cta }}
-          TONE: ${{ inputs.tone }}
         run: |
           set +x
           python - <<'PY'
-          import json, os, sys, urllib.request, urllib.error
+          import datetime, json, os, sys, urllib.request, urllib.error, html, re
 
+          STORE = "https://www.covernips.com"
           api_key = os.environ["GEMINI_API_KEY"]
-          prompt = f"""
-          You are the social media copywriter for Cover Nips (https://www.covernips.com/),
-          a store selling nipple covers and related apparel accessories.
-          Create one ready-to-review draft each for Instagram, Facebook, and Pinterest.
-          Campaign topic: {os.environ['CAMPAIGN_TOPIC']}
-          Tone: {os.environ['TONE']}
-          Offer or CTA supplied by the store owner: {os.environ['OFFER_OR_CTA'] or 'No specific offer or CTA supplied.'}
 
-          Requirements:
-          - Label each version clearly: INSTAGRAM, FACEBOOK, PINTEREST.
-          - Use natural, customer-friendly language and a clear but non-pushy CTA.
-          - Do not invent discounts, product specifications, medical benefits, guarantees,
-            customer reviews, stock claims, or performance claims.
-          - Only mention an offer if it was supplied above; reproduce it accurately.
-          - Instagram: concise caption and a small set of relevant hashtags.
-          - Facebook: conversational caption with a clear CTA.
-          - Pinterest: descriptive title plus pin description and a few relevant keywords.
-          - Avoid the word "nude". Do not include any claim that the content is already posted.
-          - Return plain text with these three sections and no preamble.
+          # Read the public Shopify product catalog; no Shopify credentials are used.
+          req = urllib.request.Request(
+              STORE + "/products.json?limit=250",
+              headers={"User-Agent": "CoverNipsSocialDraftBot/1.0"}
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  catalog = json.loads(response.read().decode("utf-8"))
+          except Exception as exc:
+              print(f"::error::Could not read public Shopify product catalog ({type(exc).__name__}).")
+              sys.exit(1)
+
+          products = []
+          for p in catalog.get("products", []):
+              images = p.get("images") or []
+              variants = p.get("variants") or []
+              if not images or not p.get("handle") or not p.get("title"):
+                  continue
+              image = images[0].get("src") or images[0].get("url")
+              if not image:
+                  continue
+              description = re.sub(r"<[^>]+>", " ", p.get("body_html") or "")
+              description = html.unescape(re.sub(r"\s+", " ", description)).strip()[:1200]
+              products.append({
+                  "id": str(p.get("id", "")),
+                  "title": p["title"],
+                  "description": description or p["title"],
+                  "url": f"{STORE}/products/{p['handle']}",
+                  "image": image
+              })
+
+          if len(products) < 2:
+              print(f"::error::Expected at least two products with images, found {len(products)}.")
+              sys.exit(1)
+
+          # Rotate through the catalog by day so the two products change daily.
+          products.sort(key=lambda p: p["id"])
+          day_number = datetime.date.today().toordinal()
+          start = (day_number * 2) % len(products)
+          chosen = [products[start], products[(start + 1) % len(products)]]
+          if chosen[0]["id"] == chosen[1]["id"]:
+              print("::error::Product selection did not produce two distinct products.")
+              sys.exit(1)
+
+          product_context = json.dumps(chosen, ensure_ascii=False)
+          prompt = f"""
+          You are the conversion-focused social copywriter for Cover Nips, a store selling nipple covers and related apparel accessories.
+          Create EXACTLY two distinct product-based social post concepts using ONLY the product facts in this JSON:
+          {product_context}
+
+          Offer: 15% off the next order with code Shop15.
+          Every post must include its own product landing page URL, the exact code Shop15, and the statement "15% off".
+          Use the supplied product title and description as the basis for an appealing, high-converting but truthful title and description.
+          Do not invent product features, benefits, material, sizes, reviews, scarcity, guarantees, or medical claims.
+          Avoid the word "nude".
+          For each product provide:
+          1. A compelling short title.
+          2. Instagram caption with a clear CTA and a few relevant hashtags.
+          3. Facebook caption with a clear CTA.
+          4. Pinterest pin title and descriptive pin text.
+          5. Product landing page URL copied exactly from the product JSON.
+          6. Product image URL copied exactly from the product JSON.
+          Include "Use code Shop15 for 15% off" naturally in each platform caption.
+          Return valid JSON only, shaped as:
+          {{"posts":[{{"product_title":"...","headline":"...","instagram":"...","facebook":"...","pinterest_title":"...","pinterest_description":"...","product_url":"...","image_url":"..."}},{{...}}]}}
           """
+
           payload = json.dumps({
               "contents": [{"parts": [{"text": prompt}]}],
-              "generationConfig": {"temperature": 0.7, "maxOutputTokens": 1200}
+              "generationConfig": {
+                  "temperature": 0.65,
+                  "maxOutputTokens": 2200,
+                  "responseMimeType": "application/json"
+              }
           }).encode("utf-8")
           req = urllib.request.Request(
               "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
@@ -86,56 +118,83 @@ jobs:
           )
           try:
               with urllib.request.urlopen(req, timeout=60) as response:
-                  data = json.loads(response.read().decode("utf-8"))
+                  result = json.loads(response.read().decode("utf-8"))
           except urllib.error.HTTPError as exc:
-              print(f"::error::Gemini request failed with HTTP {exc.code}. Check API access, quota, and model availability.")
+              print(f"::error::Gemini request failed with HTTP {exc.code}.")
               sys.exit(1)
           except Exception as exc:
-              print(f"::error::Gemini request failed: {type(exc).__name__}")
+              print(f"::error::Gemini request failed ({type(exc).__name__}).")
               sys.exit(1)
 
           try:
-              draft = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-          except (KeyError, IndexError, TypeError):
-              print("::error::Gemini returned no usable draft text.")
+              raw = result["candidates"][0]["content"]["parts"][0]["text"]
+              data = json.loads(raw)
+              posts = data["posts"]
+              if len(posts) != 2:
+                  raise ValueError("Expected exactly two posts")
+          except Exception:
+              print("::error::Gemini did not return the expected two-post JSON format.")
               sys.exit(1)
 
-          with open("social-draft.md", "w", encoding="utf-8") as f:
-              f.write("# Cover Nips social media drafts\n\n")
-              f.write("**Status: DRAFT — NOT SCHEDULED OR PUBLISHED**\n\n")
-              f.write(f"**Topic:** {os.environ['CAMPAIGN_TOPIC']}\n\n")
-              f.write(f"**Tone:** {os.environ['TONE']}\n\n")
-              f.write("---\n\n")
-              f.write(draft + "\n")
-          print("Draft generated successfully. It has not been sent to Buffer.")
+          # Never trust model-returned image or product links; use the actual Shopify catalog URLs.
+          for post, product in zip(posts, chosen):
+              post["product_title"] = product["title"]
+              post["product_url"] = product["url"]
+              post["image_url"] = product["image"]
+              for key in ("headline", "instagram", "facebook", "pinterest_title", "pinterest_description"):
+                  if not isinstance(post.get(key), str) or not post[key].strip():
+                      print(f"::error::Generated draft missing required field: {key}")
+                      sys.exit(1)
+              combined = " ".join(str(post.get(k, "")) for k in ("headline", "instagram", "facebook", "pinterest_title", "pinterest_description"))
+              if "Shop15" not in combined or "15%" not in combined:
+                  print("::error::A draft is missing the required Shop15 15% offer.")
+                  sys.exit(1)
+
+          with open("cover-nips-daily-drafts.md", "w", encoding="utf-8") as f:
+              f.write("# Cover Nips — Daily Product Social Drafts\n\n")
+              f.write("**STATUS: DRAFT FOR OWNER REVIEW — NOTHING HAS BEEN SCHEDULED OR PUBLISHED**\n\n")
+              f.write("Two distinct products selected from the public Shopify catalog. Review copy and image before use.\n\n")
+              for i, post in enumerate(posts, 1):
+                  f.write(f"## Post {i}: {post['product_title']}\n\n")
+                  f.write(f"![{post['product_title']}]({post['image_url']})\n\n")
+                  f.write(f"**Product image:** {post['image_url']}\n\n")
+                  f.write(f"**Landing page:** {post['product_url']}\n\n")
+                  f.write(f"**Headline:** {post['headline']}\n\n")
+                  f.write("### Instagram\n\n" + post["instagram"] + "\n\n")
+                  f.write("### Facebook\n\n" + post["facebook"] + "\n\n")
+                  f.write("### Pinterest\n\n")
+                  f.write("**Pin title:** " + post["pinterest_title"] + "\n\n")
+                  f.write(post["pinterest_description"] + "\n\n---\n\n")
+          print("Generated two distinct product-based drafts with actual Shopify image URLs, product links, and the Shop15 offer.")
+          print("No Buffer API call was made; nothing was scheduled or published.")
           PY
 
-      - name: Add drafts to the workflow summary
+      - name: Show drafts and product pictures in the workflow summary
         run: |
           {
-            echo "## Cover Nips social drafts"
+            echo "## Cover Nips daily product drafts"
             echo
-            echo "**Status: DRAFT — NOT SCHEDULED OR PUBLISHED**"
+            echo "**DRAFT ONLY — NOT SCHEDULED OR PUBLISHED**"
             echo
-            cat social-draft.md
+            cat cover-nips-daily-drafts.md
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload draft for review
+      - name: Upload drafts for owner review
         uses: actions/upload-artifact@v4
         with:
-          name: cover-nips-social-draft
-          path: social-draft.md
+          name: cover-nips-daily-product-drafts
+          path: cover-nips-daily-drafts.md
           if-no-files-found: error
           retention-days: 14
 
   approval-gate:
     name: Owner approval gate (no posting actions)
-    needs: generate-draft
+    needs: generate-drafts
     runs-on: ubuntu-latest
     environment: social-post-approval
     steps:
-      - name: Confirm approval gate was passed
+      - name: Confirm review gate passed
         run: |
-          echo "The GitHub environment approval gate was passed."
-          echo "This workflow has no Buffer scheduling or publishing step."
-          echo "A separate, explicitly approved workflow must be added before any post can be scheduled or published."
+          echo "Approval gate passed."
+          echo "This workflow does not create Buffer posts, schedule posts, or publish content."
+          echo "Only a separately implemented and explicitly approved workflow may send content to Buffer."
