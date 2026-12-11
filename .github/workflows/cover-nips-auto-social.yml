@@ -162,7 +162,7 @@ jobs:
           print("Queued "+str(len(report))+" posts in Buffer.")
           PY
       - name: Upload Buffer report
-        if: always() && github.event_name == 'schedule' && hashFiles('cover-nips-buffer-report.md') != ''
+        if: always() && ((github.event_name == 'schedule') || (github.event_name == 'workflow_dispatch' && inputs.queue_to_buffer)) && hashFiles('cover-nips-buffer-report.md') != ''
         uses: actions/upload-artifact@v4
         with:
           name: cover-nips-buffer-report
