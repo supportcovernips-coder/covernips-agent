@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   generate-drafts:
-    name: Generate two product-based post drafts
+    name: Generate four product-based post drafts
     runs-on: ubuntu-latest
     steps:
       - name: Check Gemini secret
@@ -24,7 +24,7 @@ jobs:
           fi
           echo "Gemini secret is configured."
 
-      - name: Fetch store products and generate two product drafts
+      - name: Fetch store products and generate four product drafts
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
@@ -66,23 +66,23 @@ jobs:
                   "image": image
               })
 
-          if len(products) < 2:
-              print(f"::error::Expected at least two products with images, found {len(products)}.")
+          if len(products) < 4:
+              print(f"::error::Expected at least four products with images, found {len(products)}.")
               sys.exit(1)
 
-          # Rotate through the catalog by day so the two products change daily.
+          # Rotate through the catalog by day and select four distinct products.
           products.sort(key=lambda p: p["id"])
           day_number = datetime.date.today().toordinal()
-          start = (day_number * 2) % len(products)
-          chosen = [products[start], products[(start + 1) % len(products)]]
-          if chosen[0]["id"] == chosen[1]["id"]:
-              print("::error::Product selection did not produce two distinct products.")
+          start = (day_number * 4) % len(products)
+          chosen = [products[(start + offset) % len(products)] for offset in range(4)]
+          if len({p["id"] for p in chosen}) != 4:
+              print("::error::Product selection did not produce four distinct products.")
               sys.exit(1)
 
           product_context = json.dumps(chosen, ensure_ascii=False)
           prompt = f"""
           You are the conversion-focused social copywriter for Cover Nips, a store selling nipple covers and related apparel accessories.
-          Create EXACTLY two distinct product-based social post concepts using ONLY the product facts in this JSON:
+          Create EXACTLY four distinct product-based social post concepts using ONLY the product facts in this JSON:
           {product_context}
 
           Offer: 15% off the next order with code Shop15.
@@ -107,15 +107,14 @@ jobs:
           - Do not use generic engagement bait or repeat a long identical hashtag block across all platforms.
           - Put hashtags at the end of each caption/description.
           Include "Use code Shop15 for 15% off" naturally in each platform caption/description.
-          Return valid JSON only, shaped as:
-          {{"posts":[{{"product_title":"...","headline":"...","instagram":"...","facebook":"...","pinterest_title":"...","pinterest_description":"...","product_url":"...","image_url":"..."}},{{...}}]}}
+          Return valid JSON only with a posts array containing exactly four objects. Each object must have these fields: product_title, headline, instagram, facebook, pinterest_title, pinterest_description, product_url, image_url. Do not omit any product.
           """
 
           payload = json.dumps({
               "contents": [{"parts": [{"text": prompt}]}],
               "generationConfig": {
                   "temperature": 0.65,
-                  "maxOutputTokens": 2200,
+                  "maxOutputTokens": 4000,
                   "responseMimeType": "application/json"
               }
           }).encode("utf-8")
@@ -152,10 +151,10 @@ jobs:
               raw = result["candidates"][0]["content"]["parts"][0]["text"]
               data = json.loads(raw)
               posts = data["posts"]
-              if len(posts) != 2:
-                  raise ValueError("Expected exactly two posts")
+              if len(posts) != 4:
+                  raise ValueError("Expected exactly four posts")
           except Exception:
-              print("::error::Gemini did not return the expected two-post JSON format.")
+              print("::error::Gemini did not return the expected four-post JSON format.")
               sys.exit(1)
 
           # Never trust model-returned image or product links; use the actual Shopify catalog URLs.
@@ -190,7 +189,7 @@ jobs:
           with open("cover-nips-daily-drafts.md", "w", encoding="utf-8") as f:
               f.write("# Cover Nips — Daily Product Social Drafts\n\n")
               f.write("**STATUS: DRAFT FOR OWNER REVIEW — NOTHING HAS BEEN SCHEDULED OR PUBLISHED**\n\n")
-              f.write("Two distinct products selected from the public Shopify catalog. Review copy and image before use.\n\n")
+              f.write("Four distinct products selected from the public Shopify catalog. Review copy and image before use.\n\n")
               for i, post in enumerate(posts, 1):
                   f.write(f"## Post {i}: {post['product_title']}\n\n")
                   f.write(f"![{post['product_title']}]({post['image_url']})\n\n")
@@ -202,7 +201,7 @@ jobs:
                   f.write("### Pinterest\n\n")
                   f.write("**Pin title:** " + post["pinterest_title"] + "\n\n")
                   f.write(post["pinterest_description"] + "\n\n---\n\n")
-          print("Generated two distinct product-based drafts with actual Shopify image URLs, product links, and the Shop15 offer.")
+          print("Generated four distinct product-based drafts with actual Shopify image URLs, product links, hashtags, and the Shop15 offer.")
           print("No Buffer API call was made; nothing was scheduled or published.")
           PY
 
