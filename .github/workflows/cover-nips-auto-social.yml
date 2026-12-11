@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "0 3 * * *"
-    # One-time Bangladesh target: 2026-12-12 01:56 (UTC 2026-12-11 19:56).
-    # Queue step is year-guarded below so this does not publish in later years.
-    - cron: "56 19 11 12 *"
+    # One-time Bangladesh target: 2026-12-12 02:05 (UTC 2026-12-11 20:05).
+    # Queue step is date-guarded below so this does not run in later years.
+    - cron: "5 20 11 12 *"
 
 permissions:
   contents: read
@@ -89,7 +89,7 @@ jobs:
           retention-days: 14
 
       - name: Queue posts in Buffer (scheduled runs only)
-        if: github.event_name == 'schedule' && (github.event.schedule == '0 3 * * *' || (github.event.schedule == '56 19 11 12 *' && startsWith(github.run_started_at, '2026-12-11')))
+        if: github.event_name == 'schedule' && (github.event.schedule == '0 3 * * *' || (github.event.schedule == '5 20 11 12 *' && startsWith(github.run_started_at, '2026-12-11')))
         env:
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
         run: |
