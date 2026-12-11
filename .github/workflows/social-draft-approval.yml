@@ -107,7 +107,7 @@ jobs:
           - Do not use generic engagement bait or repeat a long identical hashtag block across all platforms.
           - Put hashtags at the end of each caption/description.
           Include "Use code Shop15 for 15% off" naturally in each platform caption/description.
-          Return valid JSON only with a posts array containing exactly four objects. Each object must have these fields: product_title, headline, instagram, facebook, pinterest_title, pinterest_description, product_url, image_url. Do not omit any product.
+          Return valid JSON only with a posts array containing exactly four objects. Each object must have these fields: product_title, headline, instagram, facebook, pinterest_title, pinterest_description, product_url, image_url. Keep the exact same product order as the supplied product JSON, and copy each product_title exactly. Do not omit or reorder any product.
           """
 
           payload = json.dumps({
@@ -153,6 +153,10 @@ jobs:
               posts = data["posts"]
               if len(posts) != 4:
                   raise ValueError("Expected exactly four posts")
+              expected_titles = [p["title"] for p in chosen]
+              returned_titles = [str(p.get("product_title", "")).strip() for p in posts]
+              if returned_titles != expected_titles:
+                  raise ValueError("Product titles are missing, changed, or out of order")
           except Exception:
               print("::error::Gemini did not return the expected four-post JSON format.")
               sys.exit(1)
@@ -176,8 +180,9 @@ jobs:
               if product["url"] not in post["pinterest_description"]:
                   print("::error::Pinterest description is missing the exact product URL.")
                   sys.exit(1)
-              if len(re.findall(r"#[A-Za-z0-9_]+", post["instagram"])) > 5:
-                  print("::error::Instagram caption has more than five hashtags.")
+              instagram_hashtags = len(re.findall(r"#[A-Za-z0-9_]+", post["instagram"]))
+              if instagram_hashtags < 3 or instagram_hashtags > 5:
+                  print("::error::Instagram caption must have between three and five hashtags.")
                   sys.exit(1)
               if len(re.findall(r"#[A-Za-z0-9_]+", post["facebook"])) > 3:
                   print("::error::Facebook caption has more than three hashtags.")
