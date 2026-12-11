@@ -116,14 +116,27 @@ jobs:
               headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
               method="POST"
           )
-          try:
-              with urllib.request.urlopen(req, timeout=60) as response:
-                  result = json.loads(response.read().decode("utf-8"))
-          except urllib.error.HTTPError as exc:
-              print(f"::error::Gemini request failed with HTTP {exc.code}.")
-              sys.exit(1)
-          except Exception as exc:
-              print(f"::error::Gemini request failed ({type(exc).__name__}).")
+          result = None
+          last_error = None
+          for attempt in range(1, 4):
+              try:
+                  with urllib.request.urlopen(req, timeout=60) as response:
+                      result = json.loads(response.read().decode("utf-8"))
+                  break
+              except urllib.error.HTTPError as exc:
+                  last_error = exc
+                  if exc.code not in (429, 500, 502, 503, 504) or attempt == 3:
+                      print(f"::error::Gemini request failed with HTTP {exc.code} after {attempt} attempt(s).")
+                      sys.exit(1)
+                  import time
+                  wait_seconds = attempt * 10
+                  print(f"Gemini temporarily unavailable (HTTP {exc.code}); retrying in {wait_seconds}s (attempt {attempt}/3).")
+                  time.sleep(wait_seconds)
+              except Exception as exc:
+                  print(f"::error::Gemini request failed ({type(exc).__name__}).")
+                  sys.exit(1)
+          if result is None:
+              print("::error::Gemini did not respond after retries.")
               sys.exit(1)
 
           try:
