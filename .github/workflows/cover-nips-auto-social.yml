@@ -4,9 +4,6 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "0 3 * * *"
-    # One-time Bangladesh target: 2026-12-12 02:05 (UTC 2026-12-11 20:05).
-    # Queue step is date-guarded below so this does not run in later years.
-    - cron: "5 20 11 12 *"
 
 permissions:
   contents: read
@@ -15,7 +12,7 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     steps:
-      - name: Prepare product captions and Shopify gallery images
+      - name: Prepare product captions and Shopify images
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
@@ -23,6 +20,7 @@ jobs:
           python - <<'PY'
           import datetime, html, json, os, re, sys, urllib.request
           STORE = "https://www.covernips.com"
+          COUNT = 2
           if not os.environ.get("GEMINI_API_KEY"):
               print("::error::GEMINI_API_KEY secret is missing.")
               sys.exit(1)
@@ -38,29 +36,31 @@ jobs:
                   u = im.get("src") or im.get("url")
                   if u and u.startswith("https://") and u not in imgs: imgs.append(u)
               if not p.get("id") or not p.get("handle") or not p.get("title") or not imgs: continue
+              # Already posted on 11 Dec 2026. Delete the next line to allow this product again.
+              if p["handle"] == "triangle-adhesive-reusable-silicone-nipple-covers": continue
               desc = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", p.get("body_html") or ""))).strip()[:700]
-              products.append({"id":str(p["id"]), "title":p["title"], "description":desc or p["title"], "url":STORE+"/products/"+p["handle"], "images":imgs[:5]})
+              products.append({"id":str(p["id"]), "title":p["title"], "description":desc or p["title"], "url":STORE+"/products/"+p["handle"], "images":imgs[:1]})
           products.sort(key=lambda x:x["id"])
-          if len(products)<8:
-              print("::error::Fewer than eight Shopify products with images were found."); sys.exit(1)
-          start=(datetime.date.today().toordinal()*8)%len(products)
-          chosen=[products[(start+i)%len(products)] for i in range(8)]
+          if len(products)<COUNT:
+              print("::error::Not enough Shopify products with images were found."); sys.exit(1)
+          start=(datetime.date.today().toordinal()*COUNT)%len(products)
+          chosen=[products[(start+i)%len(products)] for i in range(COUNT)]
           prompt=f"""
-          Create exactly eight truthful, conversion-focused social posts for Cover Nips from these product facts:
+          Create exactly two truthful, conversion-focused social posts for Cover Nips from these product facts:
           {json.dumps(chosen, ensure_ascii=False)}
           Return JSON only: {{"posts":[{{"headline":"...","instagram":"...","facebook":"...","pinterest":"..."}}]}}
           Every caption must say "Use code Shop15 for 15% off". Facebook and Pinterest captions must include that product's exact URL.
           Instagram must say shop through the link in bio. Instagram: 3-5 relevant hashtags. Facebook: max 3 hashtags. Pinterest: write a clear, searchable Pin description with the exact product URL and relevant keywords.
-          No invented features, reviews, scarcity, medical claims or guarantees. Avoid the word nude. Exactly eight posts in product order.
+          No invented features, reviews, scarcity, medical claims or guarantees. Avoid the word nude. Exactly two posts in product order.
           """
-          payload=json.dumps({"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"temperature":0.65,"maxOutputTokens":5000,"responseMimeType":"application/json"}}).encode()
+          payload=json.dumps({"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"temperature":0.65,"maxOutputTokens":3000,"responseMimeType":"application/json"}}).encode()
           req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",data=payload,headers={"Content-Type":"application/json","x-goog-api-key":os.environ["GEMINI_API_KEY"]},method="POST")
           try:
               with urllib.request.urlopen(req,timeout=60) as r: answer=json.loads(r.read().decode())
               raw=answer["candidates"][0]["content"]["parts"][0]["text"].strip()
               raw=re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$","",raw,flags=re.I).strip()
               posts=json.loads(raw)["posts"]
-              if len(posts)!=8: raise ValueError("Expected eight posts")
+              if len(posts)!=COUNT: raise ValueError("Expected two posts")
           except urllib.error.HTTPError as e:
               try: detail=e.read().decode("utf-8","replace")[:1200]
               except Exception: detail="(response body unavailable)"
@@ -77,14 +77,15 @@ jobs:
               if product["url"] not in post["facebook"] or product["url"] not in post["pinterest"]: print("::error::Product URL missing"); sys.exit(1)
           with open("cover-nips-auto-posts.json","w",encoding="utf-8") as f: json.dump(posts,f,ensure_ascii=False,indent=2)
           with open("cover-nips-auto-drafts.md","w",encoding="utf-8") as f:
-              f.write("# Cover Nips automatic social drafts\n\nManual runs only create drafts; scheduled runs queue posts in Buffer.\n\n")
+              f.write("# Cover Nips automatic social drafts\n\n")
               for i,p in enumerate(posts,1):
                   f.write("## "+str(i)+". "+p["product_title"]+"\n\n")
                   f.write("Product: "+p["product_url"]+"\n\n")
                   for j,u in enumerate(p["images"],1): f.write("![Image "+str(j)+"]("+u+")\n\n")
                   for k in ("instagram","facebook","pinterest"): f.write("### "+k.title()+"\n\n"+p[k]+"\n\n")
                   f.write("---\n\n")
-          print("Prepared eight product posts using up to five real Shopify gallery images per product.")
+          print("Prepared "+str(COUNT)+" product posts with 1 Shopify image each.")
+          PY
       - name: Upload draft preview
         if: always() && hashFiles('cover-nips-auto-drafts.md') != ''
         uses: actions/upload-artifact@v4
@@ -93,15 +94,14 @@ jobs:
           path: cover-nips-auto-drafts.md
           retention-days: 14
 
-      - name: Queue posts in Buffer (scheduled runs only)
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && (github.event.schedule == '0 3 * * *' || (github.event.schedule == '5 20 11 12 *' && startsWith(github.run_started_at, '2026-12-11'))))
+      - name: Queue posts in Buffer
         env:
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
         run: |
           set +x
           if [ -z "$BUFFER_API_KEY" ]; then echo "::error::BUFFER_API_KEY secret is missing."; exit 1; fi
           python - <<'PY'
-          import json, os, sys, time, urllib.parse, urllib.request, urllib.error
+          import json, os, sys, urllib.parse, urllib.request, urllib.error
           KEY=os.environ["BUFFER_API_KEY"]; API="https://api.buffer.com"; UPLOAD="https://uploads.buffer.com/uploads/url"
           def fail(s): print("::error::"+s); sys.exit(1)
           def gql(q,v=None):
@@ -128,47 +128,39 @@ jobs:
           org_id,channels=matches[0]
           for svc,ch in channels.items():
               if ch.get("isDisconnected") or ch.get("isLocked") or ch.get("isQueuePaused"): fail("Buffer "+svc+" channel is disconnected, locked or paused.")
-              typ=str(ch.get("type","")).lower()
-              if svc=="instagram" and typ=="profile": fail("Instagram must be an eligible professional account for automatic publishing.")
-              if svc=="facebook" and typ=="group": fail("Facebook must be a Page for automatic publishing.")
           assets_by_product=[]
           for pi,p in enumerate(posts,1):
-              assets=[]
-              for ii,url in enumerate(p["images"][:5],1):
-                  ext=os.path.splitext(urllib.parse.urlparse(url).path)[1].lower()
-                  if ext not in (".jpg",".jpeg",".png",".webp",".avif",".heic",".heif"): ext=".jpg"
-                  body=json.dumps({"url":url,"metadata":{"name":f"cover-nips-{pi}-{ii}{ext}","organizationId":org_id}}).encode()
-                  req=urllib.request.Request(UPLOAD,data=body,headers={"Authorization":"Bearer "+KEY,"Content-Type":"application/json","Prefer":"wait=30"},method="POST")
-                  try:
-                      with urllib.request.urlopen(req,timeout=65) as r: a=json.loads(r.read().decode())
-                  except urllib.error.HTTPError as e:
-                      try:
-                          detail=e.read().decode("utf-8","replace")[:1200]
-                      except Exception:
-                          detail="(response body unavailable)"
-                      fail("Image upload HTTP "+str(e.code)+" for product "+str(pi)+": "+detail.replace("\\n"," "))
-                  except Exception as e:
-                      fail("Image upload failed for product "+str(pi)+": "+type(e).__name__+": "+str(e)[:400])
-                  if not a.get("id") or str(a.get("status","ready")).lower()!="ready": fail("Buffer image upload is not ready for product "+str(pi))
-                  assets.append({"image":{"id":a["id"]}})
-              if not assets: fail("No images uploaded for product "+str(pi))
-              assets_by_product.append(assets)
+              url=p["images"][0]
+              ext=os.path.splitext(urllib.parse.urlparse(url).path)[1].lower()
+              if ext not in (".jpg",".jpeg",".png",".webp"): ext=".jpg"
+              body=json.dumps({"url":url,"metadata":{"name":f"cover-nips-{pi}{ext}","organizationId":org_id}}).encode()
+              req=urllib.request.Request(UPLOAD,data=body,headers={"Authorization":"Bearer "+KEY,"Content-Type":"application/json","Prefer":"wait=30"},method="POST")
+              try:
+                  with urllib.request.urlopen(req,timeout=65) as r: a=json.loads(r.read().decode())
+              except urllib.error.HTTPError as e:
+                  try: detail=e.read().decode("utf-8","replace")[:1200]
+                  except Exception: detail="(response body unavailable)"
+                  fail("Image upload HTTP "+str(e.code)+" for product "+str(pi)+": "+detail.replace("\\n"," "))
+              except Exception as e:
+                  fail("Image upload failed for product "+str(pi)+": "+type(e).__name__+": "+str(e)[:400])
+              if not a.get("id") or str(a.get("status","ready")).lower()!="ready": fail("Buffer image upload is not ready for product "+str(pi))
+              assets_by_product.append([{"image":{"id":a["id"]}}])
           mutation="""mutation CreatePost($input: CreatePostInput!) { createPost(input:$input) { __typename ... on PostActionSuccess { post { id dueAt status channelId } } ... on MutationError { message } } }"""
           report=[]
           for i,p in enumerate(posts):
               for svc in ("facebook","instagram","pinterest"):
                   inp={"text":p[svc],"channelId":channels[svc]["id"],"schedulingType":"automatic","mode":"addToQueue","assets":assets_by_product[i]}
                   result=gql(mutation,{"input":inp}).get("createPost") or {}; item=result.get("post") or {}
-                  if result.get("__typename")!="PostActionSuccess" or not item.get("id"): fail("Buffer rejected "+svc+" for "+p["product_title"]+". Check Buffer before retrying; earlier posts may already be queued.")
+                  if result.get("__typename")!="PostActionSuccess" or not item.get("id"): fail("Buffer rejected "+svc+" for "+p["product_title"]+": "+str(result.get("message","no details")))
                   report.append((svc,p["product_title"],item.get("id"),item.get("dueAt")))
                   print("Queued "+svc+" post for "+p["product_title"]+".")
           with open("cover-nips-buffer-report.md","w",encoding="utf-8") as f:
-              f.write("# Buffer queue report\n\nQueued "+str(len(report))+" posts for eight products. Buffer's queue controls publish times.\n\n")
-              for s,t,pid,due in report: f.write("- "+s.title()+" — "+t+" — post "+str(pid)+" — due "+str(due)+"\n")
+              f.write("# Buffer queue report\n\nQueued "+str(len(report))+" posts.\n\n")
+              for s,t,pid,due in report: f.write("- "+s.title()+" - "+t+" - post "+str(pid)+" - due "+str(due)+"\n")
           print("Queued "+str(len(report))+" posts in Buffer.")
           PY
       - name: Upload Buffer report
-        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && hashFiles('cover-nips-buffer-report.md') != ''
+        if: always() && hashFiles('cover-nips-buffer-report.md') != ''
         uses: actions/upload-artifact@v4
         with:
           name: cover-nips-buffer-report
