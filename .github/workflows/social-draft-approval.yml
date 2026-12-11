@@ -92,12 +92,21 @@ jobs:
           Avoid the word "nude".
           For each product provide:
           1. A compelling short title.
-          2. Instagram caption with a clear CTA and a few relevant hashtags.
-          3. Facebook caption with a clear CTA.
-          4. Pinterest pin title and descriptive pin text.
+          2. Instagram caption with a clear CTA and exactly 3-5 highly relevant hashtags at the end.
+          3. Facebook caption with a clear CTA and 0-3 highly relevant hashtags at the end.
+          4. Pinterest pin title and descriptive pin text, with 0-3 relevant hashtags at the end. Prioritize natural searchable keywords in the title and description; hashtags are optional support, not a replacement for keywords.
           5. Product landing page URL copied exactly from the product JSON.
           6. Product image URL copied exactly from the product JSON.
-          Include "Use code Shop15 for 15% off" naturally in each platform caption.
+          Platform-specific link rules:
+          - Facebook caption: include the exact product landing page URL so it can be clicked.
+          - Instagram caption: do not claim the caption URL is clickable; include a short CTA such as "Shop through the link in our bio." The exact product URL will also be shown separately in the review draft.
+          - Pinterest description: include the exact product landing page URL; this URL will also be set as the Pin destination when a future approved publishing workflow is implemented.
+          Hashtag rules:
+          - Use only relevant tags that match the actual product and outfit use case; prefer specific tags such as #NippleCovers, #CoverNips, #BacklessDress, or #StraplessStyle only when appropriate.
+          - Include #CoverNips when it fits naturally, but do not force unrelated tags.
+          - Do not use generic engagement bait or repeat a long identical hashtag block across all platforms.
+          - Put hashtags at the end of each caption/description.
+          Include "Use code Shop15 for 15% off" naturally in each platform caption/description.
           Return valid JSON only, shaped as:
           {{"posts":[{{"product_title":"...","headline":"...","instagram":"...","facebook":"...","pinterest_title":"...","pinterest_description":"...","product_url":"...","image_url":"..."}},{{...}}]}}
           """
@@ -161,6 +170,21 @@ jobs:
               combined = " ".join(str(post.get(k, "")) for k in ("headline", "instagram", "facebook", "pinterest_title", "pinterest_description"))
               if "Shop15" not in combined or "15%" not in combined:
                   print("::error::A draft is missing the required Shop15 15% offer.")
+                  sys.exit(1)
+              if product["url"] not in post["facebook"]:
+                  print("::error::Facebook caption is missing the exact product URL.")
+                  sys.exit(1)
+              if product["url"] not in post["pinterest_description"]:
+                  print("::error::Pinterest description is missing the exact product URL.")
+                  sys.exit(1)
+              if len(re.findall(r"(?<!\\w)#[A-Za-z0-9_]+", post["instagram"])) > 5:
+                  print("::error::Instagram caption has more than five hashtags.")
+                  sys.exit(1)
+              if len(re.findall(r"(?<!\\w)#[A-Za-z0-9_]+", post["facebook"])) > 3:
+                  print("::error::Facebook caption has more than three hashtags.")
+                  sys.exit(1)
+              if len(re.findall(r"(?<!\\w)#[A-Za-z0-9_]+", post["pinterest_description"])) > 3:
+                  print("::error::Pinterest description has more than three hashtags.")
                   sys.exit(1)
 
           with open("cover-nips-daily-drafts.md", "w", encoding="utf-8") as f:
