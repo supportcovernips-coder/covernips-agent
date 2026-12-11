@@ -1,0 +1,27 @@
+
+name: Check API configuration
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check-secrets:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check API secrets are configured
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "Gemini API key is missing"
+            exit 1
+          fi
+
+          if [ -z "$BUFFER_API_KEY" ]; then
+            echo "Buffer API key is missing"
+            exit 1
+          fi
+
+          echo "Both API secrets are configured."
