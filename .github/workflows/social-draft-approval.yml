@@ -154,9 +154,12 @@ jobs:
               if raw.startswith("```"):
                   raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE).strip()
               data = json.loads(raw)
-              posts = data["posts"]
+              # Gemini may return either {"posts": [...]} or the four-item JSON array directly.
+              posts = data if isinstance(data, list) else data.get("posts") if isinstance(data, dict) else None
               if not isinstance(posts, list) or len(posts) != 4:
-                  raise ValueError("Expected exactly four posts")
+                  raise ValueError("Expected exactly four post objects, as an array or under a posts key")
+              if not all(isinstance(post, dict) for post in posts):
+                  raise ValueError("Each generated post must be a JSON object")
           except Exception as exc:
               print(f"::error::Gemini response could not be parsed as four-post JSON ({type(exc).__name__}: {str(exc)[:180]}).")
               sys.exit(1)
