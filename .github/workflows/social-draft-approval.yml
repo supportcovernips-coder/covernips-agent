@@ -1,0 +1,141 @@
+name: Cover Nips Social Draft and Approval
+
+on:
+  workflow_dispatch:
+    inputs:
+      campaign_topic:
+        description: "What should the posts focus on?"
+        required: true
+        type: string
+        default: "Everyday comfort and confidence"
+      offer_or_cta:
+        description: "Optional offer or call to action (leave blank if none)"
+        required: false
+        type: string
+        default: "Shop Cover Nips at https://www.covernips.com/"
+      tone:
+        description: "Writing tone"
+        required: true
+        type: choice
+        options:
+          - Friendly and confident
+          - Minimal and elegant
+          - Playful and upbeat
+        default: Friendly and confident
+
+permissions:
+  contents: read
+
+jobs:
+  generate-draft:
+    runs-on: ubuntu-latest
+    outputs:
+      draft_file: social-draft.md
+    steps:
+      - name: Check Gemini secret
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY secret is missing."
+            exit 1
+          fi
+          echo "Gemini secret is configured."
+
+      - name: Generate platform-specific drafts with Gemini
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CAMPAIGN_TOPIC: ${{ inputs.campaign_topic }}
+          OFFER_OR_CTA: ${{ inputs.offer_or_cta }}
+          TONE: ${{ inputs.tone }}
+        run: |
+          set +x
+          python - <<'PY'
+          import json, os, sys, urllib.request, urllib.error
+
+          api_key = os.environ["GEMINI_API_KEY"]
+          prompt = f"""
+          You are the social media copywriter for Cover Nips (https://www.covernips.com/),
+          a store selling nipple covers and related apparel accessories.
+          Create one ready-to-review draft each for Instagram, Facebook, and Pinterest.
+          Campaign topic: {os.environ['CAMPAIGN_TOPIC']}
+          Tone: {os.environ['TONE']}
+          Offer or CTA supplied by the store owner: {os.environ['OFFER_OR_CTA'] or 'No specific offer or CTA supplied.'}
+
+          Requirements:
+          - Label each version clearly: INSTAGRAM, FACEBOOK, PINTEREST.
+          - Use natural, customer-friendly language and a clear but non-pushy CTA.
+          - Do not invent discounts, product specifications, medical benefits, guarantees,
+            customer reviews, stock claims, or performance claims.
+          - Only mention an offer if it was supplied above; reproduce it accurately.
+          - Instagram: concise caption and a small set of relevant hashtags.
+          - Facebook: conversational caption with a clear CTA.
+          - Pinterest: descriptive title plus pin description and a few relevant keywords.
+          - Avoid the word "nude". Do not include any claim that the content is already posted.
+          - Return plain text with these three sections and no preamble.
+          """
+          payload = json.dumps({
+              "contents": [{"parts": [{"text": prompt}]}],
+              "generationConfig": {"temperature": 0.7, "maxOutputTokens": 1200}
+          }).encode("utf-8")
+          req = urllib.request.Request(
+              "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+              data=payload,
+              headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+              method="POST"
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=60) as response:
+                  data = json.loads(response.read().decode("utf-8"))
+          except urllib.error.HTTPError as exc:
+              print(f"::error::Gemini request failed with HTTP {exc.code}. Check API access, quota, and model availability.")
+              sys.exit(1)
+          except Exception as exc:
+              print(f"::error::Gemini request failed: {type(exc).__name__}")
+              sys.exit(1)
+
+          try:
+              draft = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+          except (KeyError, IndexError, TypeError):
+              print("::error::Gemini returned no usable draft text.")
+              sys.exit(1)
+
+          with open("social-draft.md", "w", encoding="utf-8") as f:
+              f.write("# Cover Nips social media drafts\n\n")
+              f.write("**Status: DRAFT — NOT SCHEDULED OR PUBLISHED**\n\n")
+              f.write(f"**Topic:** {os.environ['CAMPAIGN_TOPIC']}\n\n")
+              f.write(f"**Tone:** {os.environ['TONE']}\n\n")
+              f.write("---\n\n")
+              f.write(draft + "\n")
+          print("Draft generated successfully. It has not been sent to Buffer.")
+          PY
+
+      - name: Add drafts to the workflow summary
+        run: |
+          {
+            echo "## Cover Nips social drafts"
+            echo
+            echo "**Status: DRAFT — NOT SCHEDULED OR PUBLISHED**"
+            echo
+            cat social-draft.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload draft for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: cover-nips-social-draft
+          path: social-draft.md
+          if-no-files-found: error
+          retention-days: 14
+
+  approval-gate:
+    name: Owner approval gate (no posting actions)
+    needs: generate-draft
+    runs-on: ubuntu-latest
+    environment: social-post-approval
+    steps:
+      - name: Confirm approval gate was passed
+        run: |
+          echo "The GitHub environment approval gate was passed."
+          echo "This workflow has no Buffer scheduling or publishing step."
+          echo "A separate, explicitly approved workflow must be added before any post can be scheduled or published."
